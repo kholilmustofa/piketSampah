@@ -1,0 +1,19 @@
+{
+  "name": "Piket Sampah",
+  "short_name": "Piket Sampah",
+  "description": "Antrian piket buang sampah kontrakan",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#FAF9F7",
+  "theme_color": "#FAF9F7",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
