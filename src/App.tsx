@@ -1,9 +1,21 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { CompleteSheet } from './components/CompleteSheet';
 import { IdentitySheet } from './components/IdentitySheet';
+import { InstallSheet } from './components/InstallSheet';
 import { MembersSheet } from './components/MembersSheet';
 import { buildWhatsAppReminderUrl, formatLogTime } from './lib/format';
 import type { CompressedPhoto } from './lib/image';
+import {
+  getCurrentPushSubscription,
+  isIosDevice,
+  isPushConfigured,
+  isStandaloneMode,
+  subscribeDevicePush,
+  syncPushSubscriptionMember,
+  triggerPushNotification,
+  unsubscribeDevicePush,
+  type BeforeInstallPromptEvent,
+} from './lib/pwa';
 import {
   appendLog,
   deleteLog,
@@ -33,8 +45,15 @@ export function App() {
   const [identityOpen, setIdentityOpen] = useState(false);
   const [membersOpen, setMembersOpen] = useState(false);
   const [completeOpen, setCompleteOpen] = useState(false);
+  const [installOpen, setInstallOpen] = useState(false);
   const [previewLog, setPreviewLog] = useState<QueueLog | null>(null);
   const [undo, setUndo] = useState<UndoSnapshot | null>(null);
+
+  const [installPrompt, setInstallPrompt] =
+    useState<BeforeInstallPromptEvent | null>(null);
+  const [installed, setInstalled] = useState<boolean>(() => isStandaloneMode());
+  const [pushEnabled, setPushEnabled] = useState(false);
+  const [pushBusy, setPushBusy] = useState(false);
 
   const undoTimerRef = useRef<number | null>(null);
 
@@ -61,6 +80,33 @@ export function App() {
       if (undoTimerRef.current) window.clearTimeout(undoTimerRef.current);
     };
   }, [fetchAll]);
+
+  // Listen for PWA install prompt & installed state
+  useEffect(() => {
+    const onBeforeInstall = (e: Event) => {
+      e.preventDefault();
+      setInstallPrompt(e as BeforeInstallPromptEvent);
+    };
+    const onInstalled = () => {
+      setInstalled(true);
+      setInstallPrompt(null);
+      setInstallOpen(false);
+    };
+
+    window.addEventListener('beforeinstallprompt', onBeforeInstall);
+    window.addEventListener('appinstalled', onInstalled);
+    return () => {
+      window.removeEventListener('beforeinstallprompt', onBeforeInstall);
+      window.removeEventListener('appinstalled', onInstalled);
+    };
+  }, []);
+
+  // Check existing Web Push subscription status
+  useEffect(() => {
+    void getCurrentPushSubscription().then((sub) => {
+      setPushEnabled(Boolean(sub));
+    });
+  }, []);
 
   const activeIdentity = members.find((m) => m.id === identityId) ?? null;
 
@@ -92,6 +138,44 @@ export function App() {
     setIdentityId(memberId);
     saveIdentityId(memberId);
     setIdentityOpen(false);
+    void syncPushSubscriptionMember(memberId);
+  };
+
+  const handleInstallClick = async () => {
+    if (installPrompt) {
+      await installPrompt.prompt();
+      const choice = await installPrompt.userChoice;
+      if (choice.outcome === 'accepted') {
+        setInstalled(true);
+      }
+      setInstallPrompt(null);
+      return;
+    }
+    setInstallOpen(true);
+  };
+
+  const handleTogglePush = async () => {
+    if (pushBusy) return;
+    setPushBusy(true);
+    setError(null);
+
+    try {
+      if (pushEnabled) {
+        await unsubscribeDevicePush();
+        setPushEnabled(false);
+      } else {
+        const result = await subscribeDevicePush(activeIdentity?.id ?? null);
+        if (result.ok) {
+          setPushEnabled(true);
+        } else if (result.reason) {
+          setError(result.reason);
+        }
+      }
+    } catch {
+      setError('Gagal mengatur notifikasi.');
+    } finally {
+      setPushBusy(false);
+    }
   };
 
   const current = members[0];
@@ -136,8 +220,16 @@ export function App() {
       setLogs((prev) => [createdLog, ...prev].slice(0, 50));
       setCompleteOpen(false);
 
-      const nextName = nextQueue[0]?.name ?? '';
+      const nextMember = nextQueue[0];
+      const nextName = nextMember?.name ?? '';
       const isDifferent = performer.id !== current.id;
+
+      void triggerPushNotification({
+        performerName: performer.name,
+        nextMemberId: nextMember?.id ?? '',
+        nextMemberName: nextName,
+      });
+
       showUndoToast({
         previousMembers,
         logId: createdLog.id,
@@ -190,6 +282,9 @@ export function App() {
     }
     return null;
   };
+
+  const showInstallBtn = !installed;
+  const showNotifyBtn = isPushConfigured && !pushEnabled;
 
   return (
     <div className="page">
@@ -283,6 +378,30 @@ export function App() {
                 </section>
               )}
 
+              {(showNotifyBtn || showInstallBtn) && (
+                <div className="utility-row">
+                  {showNotifyBtn && (
+                    <button
+                      type="button"
+                      className="utility-btn"
+                      onClick={handleTogglePush}
+                      disabled={pushBusy}
+                    >
+                      {pushBusy ? 'Mengaktifkan...' : 'Aktifkan notifikasi'}
+                    </button>
+                  )}
+                  {showInstallBtn && (
+                    <button
+                      type="button"
+                      className="utility-btn"
+                      onClick={handleInstallClick}
+                    >
+                      Install ke HP
+                    </button>
+                  )}
+                </div>
+              )}
+
               {upcoming.length > 0 && (
                 <section className="list-section" aria-label="Antrian berikutnya">
                   <h3 className="section-label">Berikutnya</h3>
@@ -344,9 +463,23 @@ export function App() {
           )}
         </main>
 
-        {!isSupabaseConfigured && (
+        {(pushEnabled || !isSupabaseConfigured) && (
           <footer className="quiet-footer">
-            Mode lokal · Hubungkan Supabase agar tersinkron di semua HP
+            {pushEnabled && (
+              <button
+                type="button"
+                className="footer-btn"
+                onClick={handleTogglePush}
+                disabled={pushBusy}
+              >
+                {pushBusy ? 'Memproses...' : 'Notifikasi aktif · Matikan'}
+              </button>
+            )}
+            {!isSupabaseConfigured && (
+              <span>
+                Mode lokal · Hubungkan Supabase agar tersinkron di semua HP
+              </span>
+            )}
           </footer>
         )}
       </div>
@@ -426,6 +559,12 @@ export function App() {
         members={members}
         onClose={() => setMembersOpen(false)}
         onSave={handleSaveMembers}
+      />
+
+      <InstallSheet
+        open={installOpen}
+        isIos={isIosDevice()}
+        onClose={() => setInstallOpen(false)}
       />
     </div>
   );

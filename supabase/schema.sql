@@ -15,6 +15,14 @@ create table if not exists public.queue_logs (
   created_at timestamptz not null default now()
 );
 
+create table if not exists public.push_subscriptions (
+  endpoint text primary key,
+  member_id text,
+  p256dh text not null,
+  auth text not null,
+  updated_at timestamptz not null default now()
+);
+
 -- Jika tabel queue_logs sudah ada sebelumnya, pastikan kolom baru tersedia
 alter table public.queue_logs add column if not exists actor_name text;
 alter table public.queue_logs add column if not exists photo_url text;
@@ -42,9 +50,11 @@ on conflict (id) do nothing;
 grant usage on schema public to anon, authenticated;
 grant select, insert, update, delete on table public.queue_state to anon, authenticated;
 grant select, insert, update, delete on table public.queue_logs to anon, authenticated;
+grant select, insert, update, delete on table public.push_subscriptions to anon, authenticated;
 
 alter table public.queue_state enable row level security;
 alter table public.queue_logs enable row level security;
+alter table public.push_subscriptions enable row level security;
 
 drop policy if exists "Allow public read queue_state" on public.queue_state;
 create policy "Allow public read queue_state"
@@ -61,6 +71,10 @@ create policy "Allow public read queue_logs"
 drop policy if exists "Allow public write queue_logs" on public.queue_logs;
 create policy "Allow public write queue_logs"
   on public.queue_logs for all using (true) with check (true);
+
+drop policy if exists "Allow public access push_subscriptions" on public.push_subscriptions;
+create policy "Allow public access push_subscriptions"
+  on public.push_subscriptions for all using (true) with check (true);
 
 -- Bucket Storage gratis untuk bukti foto buang sampah
 insert into storage.buckets (id, name, public)
